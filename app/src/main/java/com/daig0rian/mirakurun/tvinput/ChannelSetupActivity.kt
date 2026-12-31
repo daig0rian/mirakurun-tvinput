@@ -97,6 +97,7 @@ class ChannelSetupActivity : Activity() {
                 }
 
                 EpgSyncWorker.schedule(this@ChannelSetupActivity)
+                SubchannelVisibilityWorker.schedule(this@ChannelSetupActivity)
 
                 statusText.text = "${count} チャンネルと番組表の登録が完了しました。"
                 Log.i(TAG, "セットアップ完了: $count チャンネル")
