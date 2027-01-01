@@ -1,5 +1,6 @@
 package com.daig0rian.mirakurun.tvinput
 
+import android.content.ContentProviderOperation
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -37,30 +38,93 @@ class ChannelManager(private val context: Context) {
      * チャンネルリストの並びは登録順になるため、マルチ編成中の
      * サブチャンネルを主サービスの直後に置くには、追加登録ではなく
      * サービス順での全件再登録が必要。
+     *
+     * 削除と再登録は applyBatch で原子的に行う。1 件ずつ削除・登録すると
+     * Sony の TV アプリが「チャンネルが消えた」と判断して入力の
+     * チャンネルリスト/並び順データを破棄し、再セットアップするまで
+     * チャンネルが表示されなくなる (2027-01-01 に KJ-50X80J で確認)。
+     * ロゴ取得はバッチ前に済ませ、バッチ中はネットワークを待たない。
      */
     fun registerChannels(
         inputId: String,
         services: List<MirakurunService>,
         apiClient: MirakurunApiClient? = null,
     ): Int {
-        context.contentResolver.delete(
-            TvContract.buildChannelsUriForInput(inputId),
-            null, null,
-        )
-        var count = 0
+        val logos = if (apiClient != null) {
+            services.mapNotNull { service ->
+                apiClient.fetchLogo(service.id)?.let { service.id to it }
+            }.toMap()
+        } else {
+            emptyMap()
+        }
+
+        val operations = ArrayList<ContentProviderOperation>(services.size + 1)
+        operations += ContentProviderOperation
+            .newDelete(TvContract.buildChannelsUriForInput(inputId))
+            .build()
         for (service in services) {
-            if (insertChannel(inputId, service, apiClient) != null) count++
+            operations += ContentProviderOperation
+                .newInsert(TvContract.Channels.CONTENT_URI)
+                .withValues(channelValues(inputId, service))
+                .build()
+        }
+        val results = context.contentResolver.applyBatch(TvContract.AUTHORITY, operations)
+
+        var count = 0
+        // results[0] は削除件数、以降が登録順のチャンネル URI
+        for ((index, service) in services.withIndex()) {
+            val channelUri = results.getOrNull(index + 1)?.uri ?: continue
+            count++
+            logos[service.id]?.let { storeChannelLogo(channelUri, service.id, it) }
         }
         return count
     }
 
-    /** チャンネルを 1 件登録する。マルチ編成中のサブチャンネル登録にも使う。 */
-    fun insertChannel(
+    /**
+     * 差分だけを登録/削除する。主サービスには触らない。
+     *
+     * 全件削除+再登録 (applyBatch でも) は Sony の TV アプリに
+     * 「入力のチャンネルが消えた」と判断され、チャンネルリスト/並び順
+     * データが破棄される (2027-01-01 18:06 KJ-50X80J で再確認:
+     * applyBatch 化後も delete data from provider が発生し、
+     * 利用できるチャンネルはありません になった)。
+     * 追加したサブチャンネルはリスト末尾に並ぶが、消えるよりまし。
+     */
+    fun applyChannelDiff(
         inputId: String,
-        service: MirakurunService,
+        toInsert: List<MirakurunService>,
+        toDeleteChannelIds: List<Long>,
         apiClient: MirakurunApiClient? = null,
-    ): Uri? {
-        val values = ContentValues().apply {
+    ) {
+        if (toInsert.isEmpty() && toDeleteChannelIds.isEmpty()) return
+        val logos = if (apiClient != null) {
+            toInsert.mapNotNull { service ->
+                apiClient.fetchLogo(service.id)?.let { service.id to it }
+            }.toMap()
+        } else {
+            emptyMap()
+        }
+        val operations = ArrayList<ContentProviderOperation>()
+        for (channelId in toDeleteChannelIds) {
+            operations += ContentProviderOperation
+                .newDelete(TvContract.buildChannelUri(channelId))
+                .build()
+        }
+        for (service in toInsert) {
+            operations += ContentProviderOperation
+                .newInsert(TvContract.Channels.CONTENT_URI)
+                .withValues(channelValues(inputId, service))
+                .build()
+        }
+        val results = context.contentResolver.applyBatch(TvContract.AUTHORITY, operations)
+        for ((index, service) in toInsert.withIndex()) {
+            val channelUri = results.getOrNull(toDeleteChannelIds.size + index)?.uri ?: continue
+            logos[service.id]?.let { storeChannelLogo(channelUri, service.id, it) }
+        }
+    }
+
+    private fun channelValues(inputId: String, service: MirakurunService): ContentValues =
+        ContentValues().apply {
             put(TvContract.Channels.COLUMN_INPUT_ID, inputId)
             put(TvContract.Channels.COLUMN_DISPLAY_NAME, service.name)
             put(TvContract.Channels.COLUMN_DISPLAY_NUMBER, service.displayNumber())
@@ -70,15 +134,8 @@ class ChannelManager(private val context: Context) {
             put(TvContract.Channels.COLUMN_SERVICE_TYPE, TvContract.Channels.SERVICE_TYPE_AUDIO_VIDEO)
             put(TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID, service.id.toString())
         }
-        val channelUri = context.contentResolver.insert(TvContract.Channels.CONTENT_URI, values)
-        if (channelUri != null && apiClient != null) {
-            storeChannelLogo(channelUri, service.id, apiClient)
-        }
-        return channelUri
-    }
 
-    private fun storeChannelLogo(channelUri: Uri, serviceId: Long, apiClient: MirakurunApiClient) {
-        val bitmap = apiClient.fetchLogo(serviceId) ?: return
+    private fun storeChannelLogo(channelUri: Uri, serviceId: Long, bitmap: Bitmap) {
         val logoUri = TvContract.buildChannelLogoUri(channelUri)
         try {
             context.contentResolver.openOutputStream(logoUri)?.use { out ->

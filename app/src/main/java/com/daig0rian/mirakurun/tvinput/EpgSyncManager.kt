@@ -48,7 +48,14 @@ class EpgSyncManager(private val context: Context) {
      */
     fun syncSubchannelVisibility(inputId: String, apiClient: MirakurunApiClient) {
         val channelMap = buildChannelMap(inputId)
-        if (channelMap.isEmpty()) return
+        if (channelMap.isEmpty()) {
+            // チャンネルが全滅していたら自己復旧する (2027-01-01:
+            // 全件再登録で Sony に破棄された後、ここで return して
+            // 二度と戻らなかった)
+            Log.w(TAG, "チャンネルが空のため再登録します")
+            ChannelManager(context).syncChannels(inputId, apiClient.fetchServices(), apiClient)
+            return
+        }
         val programsByService = apiClient.fetchPrograms()
             .groupBy { Pair(it.serviceId, it.networkId) }
         reconcileSubchannels(inputId, apiClient, channelMap, programsByService)
@@ -97,22 +104,28 @@ class EpgSyncManager(private val context: Context) {
                 channelMap.containsKey(Pair(service.serviceId, service.networkId))
         }
 
-        if (activeSubs.map { Pair(it.networkId, it.serviceId) }.toSet() ==
-            registeredSubs.map { Pair(it.networkId, it.serviceId) }.toSet()
-        ) {
+        val activeKeys = activeSubs.map { Pair(it.networkId, it.serviceId) }.toSet()
+        val registeredKeys = registeredSubs.map { Pair(it.networkId, it.serviceId) }.toSet()
+        if (activeKeys == registeredKeys) {
+            return
+        }
+        if (tvServices.isEmpty()) {
+            // サービス取得失敗時に既存チャンネルを消さない
+            Log.w(TAG, "サービス一覧が空のため同期をスキップ")
             return
         }
 
-        // 追加登録だとサブチャンネルがリスト末尾に並んでしまうため、
-        // 主サービスとマルチ編成中のサブチャンネルをサービス順で全件再登録する。
-        // チャンネル ID は変わるが、並びが保たれる。
-        Log.i(TAG, "マルチ編成の変化により全チャンネル再登録 (サブ ${activeSubs.size} 件)")
-        val activeKeys = activeSubs.map { Pair(it.networkId, it.serviceId) }.toSet()
-        val toRegister = tvServices.filter { service ->
-            !Subchannels.isSubchannel(service.networkId, service.serviceId, serviceKeys) ||
-                Pair(service.networkId, service.serviceId) in activeKeys
+        // 差分のみ登録/削除する。全件再登録は applyBatch でも Sony に
+        // チャンネルリストを破棄される (2027-01-01 再確認)。
+        // 追加サブチャンネルは末尾に並ぶが、主サービスの ID と並びは保たれる。
+        val toInsert = activeSubs.filter {
+            Pair(it.networkId, it.serviceId) !in registeredKeys
         }
-        ChannelManager(context).registerChannels(inputId, toRegister, apiClient)
+        val toDelete = registeredSubs.filter {
+            Pair(it.networkId, it.serviceId) !in activeKeys
+        }.mapNotNull { channelMap[Pair(it.serviceId, it.networkId)] }
+        Log.i(TAG, "マルチ編成の変化: 追加 ${toInsert.size} 件 / 削除 ${toDelete.size} 件")
+        ChannelManager(context).applyChannelDiff(inputId, toInsert, toDelete, apiClient)
     }
 
     private fun buildChannelMap(inputId: String): Map<Pair<Int, Int>, Long> {
