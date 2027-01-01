@@ -24,6 +24,8 @@ class EpgSyncWorker(
         return try {
             val apiClient = MirakurunApiClient(MirakurunPreferences.getUrl(applicationContext))
             EpgSyncManager(applicationContext).syncEpg(inputId, apiClient)
+            // 既存インストールでも再セットアップなしで有効化する
+            SubchannelVisibilityWorker.schedule(applicationContext)
             Result.success()
         } catch (e: Exception) {
             Log.e(TAG, "EPG 定期同期失敗: $e")

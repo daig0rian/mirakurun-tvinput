@@ -36,6 +36,24 @@
         android:id="@+id/button_setup"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:layout_marginBottom="32dp"
         android:text="チャンネル設定を起動する" />
+
+    <Switch
+        android:id="@+id/switch_hide_subchannels"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="マルチ編成でないサブチャンネルを隠す"
+        android:textColor="#ffffff"
+        android:textSize="18sp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center"
+        android:text="有効にすると、マルチ編成で別番組を放送している間だけ\nサブチャンネルがチャンネルリストに表示されます"
+        android:textColor="#999999"
+        android:textSize="14sp" />
 
 </LinearLayout>
